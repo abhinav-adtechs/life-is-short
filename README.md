@@ -46,7 +46,8 @@
 | 📆 **One calendar** | Calendar events and Google Tasks from up to five Google accounts, read-only, slotted around. [More ↓](#your-whole-life-one-calendar) |
 | 📱 **Every screen** | Live sync between phone and laptop, and **iPhone, iPad and Mac apps** with on-device dictation, Siri, Shortcuts and **widgets**. [More ↓](#on-every-screen-you-own) |
 | 👀 **Share a view** | A view-only window for someone else, signed in with an emailed code. They suggest; you approve. [More ↓](#share-a-view-keep-the-keys) |
-| 🤖 **Claude, over MCP** | A built-in **MCP server** at `/mcp` with OAuth 2.1: **13 tools** to read and change goals, tasks and the day. [More ↓](#claude-and-mcp-at-a-glance) |
+| 🤖 **Claude, over MCP** | A built-in **MCP server** at `/mcp` with OAuth 2.1: **16 tools** to read and change goals, tasks and the day, and read WhatsApp. [More ↓](#claude-and-mcp-at-a-glance) |
+| 💬 **WhatsApp, as metadata** | A collector on your computer reads your WhatsApp bridge, keeps who, when and what each message carries (a question, an ask, a promise, a date), and drops the words. Claude sees who's waiting on you; **"Reply to …"** tasks tick themselves off when you reply. [More ↓](#whatsapp-as-metadata) |
 | 🔐 **Locked down** | PIN + authenticator code, Face ID or a passkey; row-level security; a strict CSP; a nightly, breach-checked backup. [More ↓](#locked-down-by-default) |
 | 🪶 **No keys needed** | No AI key? A built-in parser. No database? It runs **entirely in your browser**. [More ↓](#quick-start) |
 
@@ -59,6 +60,7 @@ Add `https://<your-domain>/mcp` as a custom connector in Claude (claude.ai, the 
 | **Goals** | `list_goals` · `get_goal` (its chart as Mermaid) · `change_goals` (up to 40 changes to goals and charts at once) · `delete_goal` |
 | **Tasks** | `list_tasks` · `get_task` · `create_task` · `update_task` · `complete_task` · `reopen_task` · `delete_task` |
 | **The day** | `get_today` · `plan_today` |
+| **WhatsApp** | `whatsapp_rundown` · `whatsapp_chats` · `whatsapp_chat` (read-only, [docs/whatsapp.md](docs/whatsapp.md)) |
 
 Then just ask: *"Plan my day around my goals."* · *"What's blocking the podcast? Draw me its chart."* · *"Make a goal to run a half marathon by February, with 20 training runs before the race."* Claude says what it's about to change before it changes a goal's shape, and asks before deleting anything. Every tool, and how the connection is secured: [Connect Claude ↓](#connect-claude).
 
@@ -448,6 +450,8 @@ Claude sends you to your planner to sign in (the PIN and a code, Face ID or a pa
 | `get_today` | Whether the day is planned and, if so, each goal in focus with its outcome, its steps and how far along it is (tasks and key results), plus everything on the calendar that day. Where the morning's planning starts. *Read-only.* |
 | `plan_today` | Marks the day as **planned**: the goals in focus (up to 5, most important first), each with the outcome the day produces and, optionally, the tasks that make it. Replaces the day's plan; an empty focus un-plans it. Schedules nothing. |
 | `delete_goal` | A goal, with every sub-goal under it, gone for good. Its open tasks go off-goal, or with `with_tasks` go too (never Google's) and its repeating tasks stop; done tasks stay. *Marked destructive*, so Claude asks first. |
+| `whatsapp_rundown` | If you've [connected WhatsApp](#whatsapp-as-metadata): who's waiting on a reply from you, who you're waiting on, what you promised, what's coming up this week and the busiest chats, as metadata and signals. *Read-only.* |
+| `whatsapp_chats`, `whatsapp_chat` | Your chats, filtered by name, kind or who's waiting on whom; and one chat's messages as metadata, newest first. *Read-only.* |
 
 Every tool has a JSON schema for its input and output and answers with compact JSON: ids, titles, status, priority, goal, project, due date, scheduled time and when it last changed, in your time zone. A **project** is a section (Work, Personal…); a task on a goal takes the goal's. A change to a repeating task carries on to the ones to come, a missed slot Claude moves still counts in your review, and Google items stay Google's: Claude can tick them off or re-prioritise them, not rename, move or delete them.
 
@@ -518,6 +522,24 @@ npx @modelcontextprotocol/inspector --cli https://<your-domain>/mcp --transport 
 It registers itself, opens your browser to sign in and allow it, and lists the tools; `--method tools/call --tool-name list_tasks` calls one. Leave out `--cli` for the web UI.
 
 </details>
+
+### WhatsApp, as metadata
+
+Your WhatsApp knows who's waiting on you and what you promised; the planner can too, without keeping your messages. Run a WhatsApp bridge such as [whatsapp-mcp](https://github.com/lharries/whatsapp-mcp) on your computer, and the collector beside it (`scripts/whatsapp/collect.mjs`, no npm packages) reads its database, read-only, and sends your own Life is short three levels, the first two by default:
+
+- **L1, metadata:** which chat (as a key, never a phone number), its name, when, which way, what kind, how long.
+- **L2, signals,** worked out on your computer from the words, which then go no further: a question, an ask, a promise, a day (and which day: *kal bhej dunga* on a Saturday is Sunday), money, a link, urgency, a call, an *ok*. English and Hinglish.
+- **L3, excerpts:** only from chats you list, the first 280 characters of a message that carries a signal.
+
+Then ask Claude *"Who's waiting on me on WhatsApp?"*, or just *"Plan my day"*: `whatsapp_rundown` says who's waiting on a reply (urgent first), who you're waiting on, what you promised and what's coming up. Two automations put tasks in your planner: **Reply to Rahul** once someone has waited four hours about something that wants an answer, ticked off by itself when you reply, and **Promised Priya: I'll send it tomorrow**, due tomorrow. Made once each; one you delete stays deleted.
+
+```sh
+node scripts/whatsapp/collect.mjs init --server https://<your-domain> --bridge ~/whatsapp-mcp
+node scripts/whatsapp/collect.mjs check       # what it finds, and one message exactly as it would be sent
+node scripts/whatsapp/collect.mjs run
+```
+
+The collector has its own key, which with the server's key writes only WhatsApp metadata and its own `wa-` tasks, and reads none of your others. Everything is kept 60 days, then deleted; `select private.forget_whatsapp();` deletes it all. Setup, every config field, the NDJSON format for other bridges and how it's locked down: [`docs/whatsapp.md`](docs/whatsapp.md).
 
 ### Locked down by default
 
@@ -695,6 +717,7 @@ life-is-short/
 │   ├── api/sort/             Gemini sorting (falls back to the keyword parser)
 │   ├── api/google/           OAuth and the read-only Calendar/Tasks pull
 │   ├── api/share/            the share viewer's sign-in, view and suggestions
+│   ├── api/whatsapp/ingest/  where the WhatsApp collector sends its batches
 │   ├── mcp/, oauth/          the MCP server and its OAuth 2.1 endpoints
 │   └── .well-known/          OAuth discovery and apple-app-site-association
 ├── components/               React UI: Planner, Phone, Laptop, Matrix, Calendar, Chat, Review, Settings…
@@ -703,11 +726,12 @@ life-is-short/
 │   ├── mcp/                  what each MCP tool does
 │   └── server/               server-only code: auth, Google, sharing, MCP OAuth
 ├── supabase/
-│   ├── migrations/           0001–0012: schema, 2FA rule, PIN, sharing, labels, passkeys, Face ID, connectors, goals, day plans
+│   ├── migrations/           0001–0013: schema, 2FA rule, PIN, sharing, labels, passkeys, Face ID, connectors, goals, day plans, WhatsApp
 │   └── roles/                backup_reader (primary) and backup_writer (backup) logins
 ├── scripts/
 │   ├── backup/               nightly sync, weekly verify, breach checks, restore
-│   ├── db/                   PGlite harness and SQL tests for sharing and connectors
+│   ├── db/                   PGlite harness and SQL tests for sharing, connectors and WhatsApp
+│   ├── whatsapp/             the WhatsApp collector: reads your bridge, sends metadata and signals
 │   ├── brand/, scenes/       logo and painted scenes (Python)
 │   ├── showcase/             the demo video and README images, recorded from made-up data
 │   └── seed-sql.mjs          tasks.json → seed SQL
@@ -725,6 +749,7 @@ life-is-short/
 | [`docs/setup.md`](docs/setup.md)                     | Local development, Supabase, seeding tasks, Gemini, Google, sharing, Vercel, passkeys, connecting Claude, and the full settings reference |
 | [`docs/go-live.md`](docs/go-live.md)                 | The ordered runbook from zero to running on your phone, plus checks after go-live                                                         |
 | [`docs/security.md`](docs/security.md)               | Sign-in, passkeys, Face ID, sharing, connecting Claude, the backup database and restoring from it                                         |
+| [`docs/whatsapp.md`](docs/whatsapp.md)               | WhatsApp as metadata: the collector, the three levels, the config, Claude's tools, the automations and the NDJSON format                  |
 | [`docs/apple.md`](docs/apple.md)                     | The native apps: design, bridge, one-time Apple setup, Xcode, TestFlight, App Store review                                                |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)       | Modules, data flow, data model and key files                                                                                              |
 | [`apple/README.md`](apple/README.md)                 | Building the apps from the `apple/` folder                                                                                                |

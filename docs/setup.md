@@ -20,8 +20,8 @@ Without Supabase keys the app runs in local-only mode (tasks in this browser). W
 ### 1. Supabase (primary)
 
 1. Create a project at supabase.com.
-2. SQL editor: run `supabase/migrations/0001` to `0012` in order, then `supabase/roles/primary_backup_reader.sql`.
-   Already running an older copy? Run each new migration on the primary **and** the backup before you deploy the code that needs it (`0006` adds labels: the app writes the new column and the backup job copies it; `0007` lets a passkey sign-in in, and `0008` lets Face ID stand in for the code after the PIN; the backup job compares both rules between the two; `0009` adds connecting Claude, and the backup job compares its functions too; `0010` adds goals: a task's goal column, which the app writes and the backup job copies, and lets Claude read your goals. It needs `0009` first; `0011` lets Claude build goals and their charts, and the backup job compares its functions, so run it on both; `0012` lets Claude plan your day, and the backup job compares its functions too).
+2. SQL editor: run `supabase/migrations/0001` to `0013` in order, then `supabase/roles/primary_backup_reader.sql`.
+   Already running an older copy? Run each new migration on the primary **and** the backup before you deploy the code that needs it (`0006` adds labels: the app writes the new column and the backup job copies it; `0007` lets a passkey sign-in in, and `0008` lets Face ID stand in for the code after the PIN; the backup job compares both rules between the two; `0009` adds connecting Claude, and the backup job compares its functions too; `0010` adds goals: a task's goal column, which the app writes and the backup job copies, and lets Claude read your goals. It needs `0009` first; `0011` lets Claude build goals and their charts, and the backup job compares its functions, so run it on both; `0012` lets Claude plan your day, and the backup job compares its functions too; `0013` adds WhatsApp as metadata, and its connection functions (`mcp_wa_*`) are compared too, so run it on both even if you don't use WhatsApp yet).
 3. Authentication → Users → **Add user**: your email and a long random password, with auto-confirm on.
 4. Authentication → Sign In / Providers: turn off **Allow new users to sign up**, and turn off email OTP / magic links. It's a single-user app with password + authenticator only.
 5. Authentication → Multi-Factor: keep **TOTP** enabled (the default).
@@ -132,6 +132,16 @@ Lets Claude read and change your tasks as a custom connector: an MCP server at `
 To run it somewhere other than Vercel (Fly.io, Railway, Render or a Cloudflare Tunnel to your own machine), see the [README](../README.md#put-it-online). The redirect after Allow may only go to `claude.ai`, `claude.com` or a loopback address (`localhost`, `127.0.0.1`), so a phishing page can't get a code; add other hosts, comma-separated, in `MCP_REDIRECT_HOSTS` (`*` allows any HTTPS host). To change the key, repeat steps 2 to 4: Claude has to register and connect again, since its client registration is signed with the old key.
 
 Locally, put the same two variables in `.env.local` and open `http://localhost:3000/mcp`; http is allowed only on `localhost`. To try it without Claude, use the MCP Inspector: `npx @modelcontextprotocol/inspector --cli http://localhost:3000/mcp --transport http --method tools/list`.
+
+### 9. WhatsApp (optional, metadata only)
+
+Once Claude is connected (step 8), WhatsApp can join in: a collector on the computer that runs your WhatsApp bridge sends each message's metadata and signals (a question, an ask, a promise, a date), never its words, so Claude sees who's waiting on you and the planner gets "Reply to …" tasks that tick themselves off when you reply. It needs `supabase/migrations/0013_whatsapp.sql` (on the backup too) and no new variables: it uses `MCP_SERVER_KEY`. On that computer:
+
+```sh
+node scripts/whatsapp/collect.mjs init --server https://<your-domain> --bridge ~/whatsapp-mcp
+```
+
+then run the SQL it prints, and `collect.mjs check` and `collect.mjs run`. Everything else, from the levels to keeping it running: [`whatsapp.md`](whatsapp.md).
 
 ## Settings reference
 

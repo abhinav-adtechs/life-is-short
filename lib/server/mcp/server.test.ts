@@ -13,7 +13,19 @@ const repo: TaskRepo = {
   async getSetting<T>(k: string) { return (settings[k] ?? null) as T | null; },
   async setSetting() { throw new Error('read only here'); },
 };
-vi.mock('./db', () => ({ connectionRepo: () => repo }));
+const H = 3600e3;
+const wa = {
+  status: async () => ({ connected: true, last_seen_at: Date.now() - 60000, source: { collector: '0.1.0', levels: { names: true, signals: true, excerpts: 1 } },
+    rules: null, retention_days: 60, chats: 2, messages: 9, oldest_at: Date.now() - 864e5, newest_at: Date.now() - H }),
+  chats: async () => [{
+    key: 'c_00000000000000a1', kind: 'dm', title: 'Rahul', excerpts: true, last_at: Date.now() - 2 * H, last_dir: 'in', last_in_at: Date.now() - 2 * H,
+    last_out_at: Date.now() - 9 * H, messages_in: 3, messages_out: 1, questions: 1, unanswered: 2, unanswered_acks: 0, unanswered_since: Date.now() - 3 * H,
+    unanswered_due: null, unanswered_signals: ['question'], unanswered_from: [], unanswered_excerpts: ['Deck by Friday?'], last_out_signals: [], last_out_excerpt: null,
+  }],
+  messages: async () => [{ chat: 'c_00000000000000a1', title: 'Rahul', kind: 'dm', key: 'm_000000000000000000a1', at: Date.now() - 2 * H, dir: 'out', sender: null,
+    type: 'text', chars: 30, words: 6, signals: ['commitment', 'time'], due: null, excerpt: 'Will send it by Friday' }],
+};
+vi.mock('./db', () => ({ connectionRepo: () => repo, connectionWa: () => wa }));
 
 const { InMemoryTransport } = await import('@modelcontextprotocol/server');
 const { buildServer } = await import('./server');
@@ -61,7 +73,7 @@ describe('the MCP server', () => {
       expect(repeat, name).toContain('"time"');
       expect(repeat, name).toContain('"freq"');
     }
-    expect(tools).toHaveLength(13);
+    expect(tools).toHaveLength(16);
   });
 
   it('offers plan_today and get_today, and a planned day’s answer fits the schema it advertises', async () => {
@@ -102,5 +114,24 @@ describe('the MCP server', () => {
     // Out of range is refused by the schema, with a message.
     const bad = await call('tools/call', { name: 'get_goal', arguments: { goal: 'ground', depth: 9 } });
     expect(JSON.stringify(bad)).toMatch(/depth/);
+  });
+
+  it('offers the WhatsApp tools read-only, and their answers fit the schemas they advertise', async () => {
+    const call = await connect();
+    const list = await call('tools/list', {});
+    type Tool = { name: string; annotations?: Record<string, unknown> };
+    const tools = (list.result as { tools: Tool[] }).tools.filter(t => t.name.startsWith('whatsapp_'));
+    expect(tools.map(t => t.name).sort()).toEqual(['whatsapp_chat', 'whatsapp_chats', 'whatsapp_rundown']);
+    for (const t of tools) expect(t.annotations, t.name).toMatchObject({ readOnlyHint: true });
+    for (const [name, args] of [['whatsapp_rundown', {}], ['whatsapp_chats', { waiting: 'you' }], ['whatsapp_chat', { chat: 'rahul' }]] as const) {
+      const res = await call('tools/call', { name, arguments: args });
+      const out = res.result as { isError?: boolean; content: { text: string }[]; structuredContent: Record<string, unknown> };
+      expect(res.error, JSON.stringify(res.error)).toBeUndefined();
+      expect(out.isError, `${name}: ${out.content?.[0]?.text}`).toBeFalsy();
+    }
+    const res = await call('tools/call', { name: 'whatsapp_rundown', arguments: {} });
+    const r = (res.result as { structuredContent: { waiting_on_you: { chat: string; excerpts: string[] }[]; promises: unknown[] } }).structuredContent;
+    expect(r.waiting_on_you).toEqual([expect.objectContaining({ chat: 'Rahul', excerpts: ['Deck by Friday?'] })]);
+    expect(r.promises).toHaveLength(1);
   });
 });
