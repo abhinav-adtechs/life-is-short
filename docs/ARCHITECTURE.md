@@ -9,6 +9,7 @@ How Life is short is put together: the modules, how a dump becomes tasks, where 
 - [Data model](#data-model)
 - [Sign-in and the database rules](#sign-in-and-the-database-rules)
 - [Google, sharing and Claude](#google-sharing-and-claude)
+- [WhatsApp](#whatsapp)
 - [The Apple apps](#the-apple-apps)
 - [Backups](#backups)
 - [Tests and CI](#tests-and-ci)
@@ -66,6 +67,7 @@ flowchart TB
 | `app/api/sort/route.ts`                    | Sends a prompt to Gemini with a JSON schema. A missing key or a failure tells the client to use the keyword parser.             |
 | `app/api/google/*`                         | `auth-url`, `exchange`, `pull`, `disconnect`: OAuth and the read-only Calendar/Tasks pull, one call per account.                |
 | `app/api/share/*`                          | `code`, `verify`, `view`, `suggest`, `sign-out`, `status`: the viewer's emailed-code sign-in, their view and their suggestions. |
+| `app/api/whatsapp/ingest/route.ts`         | Where the WhatsApp collector posts its batches, with its own key (`lib/server/whatsapp.ts`). |
 | `app/mcp/route.ts`                         | The MCP endpoint (Streamable HTTP).                                                                                             |
 | `app/oauth/*`                              | `authorize` (consent, behind the planner's sign-in), `approve`, `register` (RFC 7591), `token`, `revoke`.                       |
 | `app/.well-known/*`                        | OAuth discovery (RFC 8414, RFC 9728) and `apple-app-site-association` for passkeys in the Apple apps.                           |
@@ -97,6 +99,7 @@ flowchart TB
 | `pin.ts`, `mfa.ts`, `passkey.ts`, `faceid.ts`                  | Unlock ways, TOTP, WebAuthn ceremonies through Supabase, Face ID after the PIN.                                                                                                                                                                                            |
 | `native.ts`                                                    | The page's side of the Apple apps' bridge (`window.lisNative`). Does nothing in a browser.                                                                                                                                                                                 |
 | `mcp/tools.ts`, `mcp/when.ts`                                  | What each MCP tool does, with the planner's own rules for repeats and missed slots.                                                                                                                                                                                        |
+| `whatsapp.ts`, `mcp/whatsapp.ts`                               | WhatsApp: reading a collector's batch, each chat's state (`waitingOnYou`, `waitingOnThem`), the two automations (`planAutomations`), and what Claude's three WhatsApp tools say.                                                                                          |
 | `server/*`                                                     | Server-only: `auth.ts` (`denyUnlessSignedIn`), `sort.ts` (Gemini with model fallback and time limits), `google.ts` (OAuth, sealing refresh tokens with AES-GCM), `share.ts` (mail via Gmail SMTP or Resend), `mcp/` (OAuth, bearer check, database calls, the MCP server). |
 
 ## A dump, end to end
@@ -155,6 +158,7 @@ All in Supabase Postgres. Migrations are in [`supabase/migrations/`](../supabase
 | `private.pins`, `private.unlocks` | PIN hash (bcrypt) and unlocks, for the 24-hour sign-in rule (0004).                                                                                                                                                                                                                                                                          |
 | `private.face_ids`                | Face ID vouches for a device's session (0008).                                                                                                                                                                                                                                                                                               |
 | `private.share_*`                 | Share key hash, shares, codes, viewer sessions, the activity log and suggestions (0005).                                                                                                                                                                                                                                                     |
+| `private.wa_*`                    | WhatsApp (0013): the collector's key hash, chats and messages as metadata and signals (kept `retention_days`), and the tasks the automations made. Read by a connection (`mcp_wa_*`), written by the collector (`wa_ingest`, `wa_put`). |
 | `private.mcp_*`                   | Connector key hash, one-time codes and grants with hashed access and refresh tokens (0009). A connection reads and writes tasks, goals, the charts' history (`goal-log`), day plans (`day-plans`), repeats and slips, and reads prefs (0010, 0011, 0012).                                                                                                                                                                                                                                                  |
 
 The theme, accent, ambient light and laptop split stay on each device (`localStorage`); everything else in `prefs` syncs.
@@ -170,7 +174,27 @@ The theme, accent, ambient light and laptop split stay on each device (`localSto
 
 - **Google** (`app/api/google/*`, `lib/server/google.ts`, `lib/google.ts`): `calendar.readonly` and `tasks.readonly` only. Refresh tokens are sealed with AES-GCM under a key derived from `GOOGLE_CLIENT_SECRET` before they're stored in your settings. The client pulls today through the next month every 30 minutes while open; `mergeExternal` and `dedupeItems` fold events into the planner, so a meeting on two accounts shows once.
 - **Sharing** (`0005_sharing.sql`, `app/api/share/*`, `lib/server/share.ts`): viewers never get an account. The viewer functions in the database refuse any caller that doesn't present `SHARE_SERVER_KEY` (only its sha256 is stored). Codes and session tokens are stored as hashes; sessions live in an `HttpOnly`, `Secure`, `SameSite=Strict` cookie.
-- **Claude** (`0009_connectors.sql`, `0010_goals.sql`, `0011_connector_goals.sql`, `0012_day_plans.sql`, `lib/server/mcp/`, `lib/mcp/tools.ts`): OAuth 2.1 with PKCE (S256), dynamic client registration as a signed note, tokens bound to `/mcp`, refresh-token rotation with reuse detection. The connector functions need `MCP_SERVER_KEY` and a live access token. Thirteen tools: `list_tasks`, `get_task`, `create_task`, `update_task`, `complete_task`, `reopen_task`, `delete_task`, `list_goals`, `get_goal`, `change_goals`, `delete_goal`, `get_today` and `plan_today`. `plan_today` saves the day's plan (`lib/today.ts`, settings key `day-plans`) that the calendar's band (`components/Today.tsx`) and the Today view (`components/TodayView.tsx`) show. `delete_goal` is `change_goals`' `delete_goal` operation, which the app's own Delete runs too (`deleteGoal` in `components/Planner.tsx`). Repeats through `create_task` and `update_task` work out a series' days and time of day in the connection's time zone (`lib/mcp/when.ts`). `get_goal`'s `depth` uses the canvas's own tree (`lib/flowTree.ts`: each sub-goal's `buildFlow` chart under its step). `change_goals` takes the chart builder's operations (`lib/workflow.ts`, the same `applyWorkflow` the chart's bar uses), with the ids `get_goal` shows in place of the prompt's refs, and saves them in the app's order: goals, repeats, tasks, then the chart history. Moving a goal or a key result is checked first (`cantMoveGoal`, `cantMoveResult` in `lib/goals.ts`: no loops, the depth limits, no open goal under a closed one, at most 8 open top goals), so `normalizeGoals` never has to cut anything from a change.
+- **Claude** (`0009_connectors.sql`, `0010_goals.sql`, `0011_connector_goals.sql`, `0012_day_plans.sql`, `lib/server/mcp/`, `lib/mcp/tools.ts`): OAuth 2.1 with PKCE (S256), dynamic client registration as a signed note, tokens bound to `/mcp`, refresh-token rotation with reuse detection. The connector functions need `MCP_SERVER_KEY` and a live access token. Sixteen tools: `list_tasks`, `get_task`, `create_task`, `update_task`, `complete_task`, `reopen_task`, `delete_task`, `list_goals`, `get_goal`, `change_goals`, `delete_goal`, `get_today` and `plan_today`, and the read-only `whatsapp_rundown`, `whatsapp_chats` and `whatsapp_chat` ([WhatsApp](#whatsapp)). `plan_today` saves the day's plan (`lib/today.ts`, settings key `day-plans`) that the calendar's band (`components/Today.tsx`) and the Today view (`components/TodayView.tsx`) show. `delete_goal` is `change_goals`' `delete_goal` operation, which the app's own Delete runs too (`deleteGoal` in `components/Planner.tsx`). Repeats through `create_task` and `update_task` work out a series' days and time of day in the connection's time zone (`lib/mcp/when.ts`). `get_goal`'s `depth` uses the canvas's own tree (`lib/flowTree.ts`: each sub-goal's `buildFlow` chart under its step). `change_goals` takes the chart builder's operations (`lib/workflow.ts`, the same `applyWorkflow` the chart's bar uses), with the ids `get_goal` shows in place of the prompt's refs, and saves them in the app's order: goals, repeats, tasks, then the chart history. Moving a goal or a key result is checked first (`cantMoveGoal`, `cantMoveResult` in `lib/goals.ts`: no loops, the depth limits, no open goal under a closed one, at most 8 open top goals), so `normalizeGoals` never has to cut anything from a change.
+
+## WhatsApp
+
+`scripts/whatsapp/` is a collector that runs on your own computer, next to a WhatsApp bridge (whatsapp-mcp's, whose `store/messages.db` it reads read-only with `node:sqlite`, or any bridge that prints NDJSON). `core.mjs` turns each message into L1 (metadata) and L2 (signals and the day it points to), drops the words, and keys chats and people with an HMAC under a secret that stays there; `collect.mjs` keeps an outbox and posts batches to `/api/whatsapp/ingest`. There, `readBatch` checks the batch, `wa_ingest` stores it, `private.wa_rollup` works out each chat's state (what came in since your last reply and what it carried), and `planAutomations` makes "Reply to …" and "Promised …" tasks and ticks off replies through `wa_put`, which only touches ids starting `wa-`. Claude reads it with `whatsapp_rundown`, `whatsapp_chats` and `whatsapp_chat` (`lib/mcp/whatsapp.ts`). The collector's functions want `MCP_SERVER_KEY` and its key; the connection's want `MCP_SERVER_KEY` and a live access token. Full detail: [`whatsapp.md`](whatsapp.md).
+
+```mermaid
+sequenceDiagram
+    participant Bridge as Bridge (messages.db)
+    participant Col as collect.mjs
+    participant API as /api/whatsapp/ingest
+    participant DB as Supabase (private.wa_*)
+    participant Claude
+
+    Col->>Bridge: rows after the last rowid (read-only)
+    Col->>Col: L1 + L2, words dropped, HMAC keys
+    Col->>API: batch (Bearer wa_…)
+    API->>DB: wa_ingest
+    API->>DB: wa_state → planAutomations → wa_put (wa- tasks)
+    Claude->>DB: whatsapp_rundown (mcp_wa_*)
+```
 
 ## The Apple apps
 
@@ -195,4 +219,4 @@ The job verifies Supabase's TLS certificate against the CA bundled in `scripts/b
 | `apple-release.yml`                    | Archives and uploads both apps to TestFlight (manual, or on an `apple-v*` tag)                                                              |
 | `backup-sync.yml`, `backup-verify.yml` | The backup jobs above                                                                                                                       |
 
-Vitest picks up `lib/**/*.test.ts` and `scripts/**/*.test.mjs`. The SQL in the migrations is tested on PGlite (`scripts/db/pglite.mjs`, `sharing.test.mjs`, `connectors.test.mjs`), and the clock is pinned to `Asia/Kolkata` so date maths doesn't depend on the machine.
+Vitest picks up `lib/**/*.test.ts` and `scripts/**/*.test.mjs`. The SQL in the migrations is tested on PGlite (`scripts/db/pglite.mjs`, `sharing.test.mjs`, `connectors.test.mjs`, `whatsapp.test.mjs`), and the clock is pinned to `Asia/Kolkata` so date maths doesn't depend on the machine.

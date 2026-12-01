@@ -5,10 +5,13 @@ import {
   MAX_CHART_DEPTH, PRIORITIES, TaskError, changeGoals, completeTask, createTask, deleteGoal, deleteTask, getDay, getGoal, getTask, listGoals, listTasks, planDay, reopenTask, updateTask, type Ctx,
 } from '../../mcp/tools';
 import { zoneOr } from '../../mcp/when';
-import { connectionRepo } from './db';
+import { waChat, waChats, waRundown, type WaCtx } from '../../mcp/whatsapp';
+import { CHAT_KINDS, SIGNALS } from '../../whatsapp';
+import { connectionRepo, connectionWa } from './db';
 
 /*
- * The MCP server: thirteen tools over your tasks, your goals and their flow charts, and the plan for your day. A fresh one is made for every request (createMcpHandler in app/mcp),
+ * The MCP server: sixteen tools over your tasks, your goals and their flow charts, the plan for your day, and what's
+ * going on in WhatsApp (read-only, from the collector: docs/whatsapp.md). A fresh one is made for every request (createMcpHandler in app/mcp),
  * bound to the connection whose token came with it, so nothing about one connection is kept for the next.
  */
 
@@ -114,7 +117,11 @@ from their priority, project, notes and status. ${TIME_NOTE}
 Each morning the user plans the day with you. Read get_today (what's on the calendar, and any plan already made), agree on
 the few goals today is for and, for each, the outcome the day produces in plain words ("Term sheet out to both leads") and the
 tasks that make it, then save it with plan_today. That marks the day as planned: the app shows those outcomes above its
-calendar. Until then the day is not planned. Plans can change during the day: call plan_today again.`;
+calendar. Until then the day is not planned. Plans can change during the day: call plan_today again.
+If the user has connected WhatsApp, whatsapp_rundown says who is waiting on a reply from them, who they are waiting on, what
+they promised and what's coming up. It holds metadata and signals worked out on their computer, not the messages, apart from
+short excerpts from chats they chose. Read it when planning the day, and offer to turn what matters into tasks with
+create_task (an automation may already have made "Reply to …" tasks, with ids starting wa-; don't make those twice).`;
 
 /** A tool's answer: compact JSON as text for any client, and the same object as structured content. */
 const ok = (out: object): CallToolResult => ({ content: [{ type: 'text', text: JSON.stringify(out) }], structuredContent: out as Record<string, unknown> });
@@ -137,7 +144,8 @@ const WRITE = { readOnlyHint: false, destructiveHint: false, openWorldHint: fals
 
 export function buildServer(auth: AuthInfo): McpServer {
   const c: Ctx = { repo: connectionRepo(auth.token), tz: zoneOr(auth.extra?.tz as string | undefined) };
-  const server = new McpServer({ name: 'life-is-short', title: 'Life is short', version: '0.2.0' }, { instructions: INSTRUCTIONS });
+  const w: WaCtx = { ...c, wa: connectionWa(auth.token) };
+  const server = new McpServer({ name: 'life-is-short', title: 'Life is short', version: '0.3.0' }, { instructions: INSTRUCTIONS });
 
   server.registerTool('list_tasks', {
     title: 'List tasks',
@@ -434,6 +442,98 @@ export function buildServer(auth: AuthInfo): McpServer {
     outputSchema: dayOut,
     annotations: { title: 'Plan the day', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, async args => run(() => planDay(c, args)));
+
+  /* ---------- WhatsApp: read-only, from the collector on the user's computer ---------- */
+
+  const signal = z.enum(SIGNALS);
+  const kind = z.enum(CHAT_KINDS);
+  const SIGNAL_NOTE = 'Signals are worked out on the user’s computer from each message’s words, which are then dropped: question, ask '
+    + '(a request), commitment (a promise), time (a day or time), money, link, urgent, meeting (a call), thanks (an ok or thanks), greeting, '
+    + 'mention (of the user).';
+  const waitingView = z.object({
+    since: z.string().describe('When the first unanswered message came (RFC 3339).'),
+    messages: z.number().int().describe('Unanswered messages, not counting a bare ok or thanks.'),
+    about: z.string().describe('What they carry, in words.'),
+    signals: z.array(signal), due: orNull('A day a message points to (YYYY-MM-DD), or null.'),
+    from: z.array(z.string()).describe('In a group: who wrote them.'),
+    excerpts: z.array(z.string()).describe('Up to 3 short excerpts, only from chats the user listed for them.'),
+    task: orNull('The open "Reply to …" task an automation made for it, or null.'),
+  });
+  const themView = z.object({ since: z.string(), about: z.string(), excerpt: orNull('Your last message’s excerpt, if the chat allows them.') });
+  const chatView = z.object({
+    id: z.string().describe('The chat’s id (c_…), for whatsapp_chat.'), name: orNull('The chat’s name, or null when names are off.'), kind,
+    last_message: z.string(), last_from: z.enum(['them', 'you']),
+    messages_in: z.number().int(), messages_out: z.number().int(), questions: z.number().int().describe('Questions that came in, in the window.'),
+    waiting_on_you: waitingView.nullable().describe('They’re waiting on a reply from the user, or null.'),
+    waiting_on_them: themView.nullable().describe('The user asked something and is waiting on them, or null.'),
+    excerpts: z.boolean().describe('The user listed this chat for excerpts.'),
+  });
+  const DAYS = (d: number, max: number) => z.number().int().min(1).max(max).optional().describe(`How many days back, 1 to ${max}. Default ${d}.`);
+
+  server.registerTool('whatsapp_rundown', {
+    title: 'WhatsApp rundown',
+    description: 'What needs the user on WhatsApp, in one answer: who is waiting on a reply from them (urgent and asking first, '
+      + 'then longest waiting; one-to-one chats, and groups only where they’re mentioned), who they’re waiting on, what they '
+      + 'promised, what’s coming up in the next week (messages pointing to a day), the busiest chats, and how fresh the data is. '
+      + `${SIGNAL_NOTE} Excerpts appear only for chats the user chose. Use it when planning the day; offer to make tasks from it `
+      + 'with create_task, but not for chats that already have a task (task is set).',
+    inputSchema: z.object({ days: DAYS(1, 14) }),
+    outputSchema: z.object({
+      status: z.object({
+        last_sync: orNull('When the collector last synced (RFC 3339).'), stale: z.boolean().describe('No sync for 30 minutes: the collector may be off.'),
+        chats: z.number().int(), messages: z.number().int(), kept_days: z.number().int(), oldest: orNull('The oldest message kept.'),
+        levels: z.object({ names: z.boolean(), signals: z.boolean(), excerpt_chats: z.number().int() }),
+        automations: z.object({ reply: z.string(), promise: z.string(), max_open: z.number().int() }),
+      }),
+      window: z.object({ since: z.string(), until: z.string(), days: z.number().int() }),
+      today: z.string(),
+      waiting_on_you: z.array(waitingView.extend({ chat: z.string(), chat_id: z.string(), kind })),
+      waiting_on_them: z.array(themView.extend({ chat: z.string(), chat_id: z.string(), kind })),
+      promises: z.array(z.object({ chat: z.string(), chat_id: z.string(), at: z.string(), due: orNull('The day it’s for.'), excerpt: orNull('What you said.'), task: orNull('Its task, if an automation made one.') })),
+      coming_up: z.array(z.object({ day: z.string(), chat: z.string(), chat_id: z.string(), from: z.enum(['them', 'you']), at: z.string(), about: z.string(), excerpt: orNull('An excerpt.') })),
+      busiest: z.array(z.object({ chat: z.string(), chat_id: z.string(), kind, messages_in: z.number().int(), messages_out: z.number().int(), questions: z.number().int() })),
+      totals: z.object({ messages_in: z.number().int(), messages_out: z.number().int(), chats_active: z.number().int(), waiting_on_you: z.number().int(), waiting_on_them: z.number().int() }),
+      timezone: z.string(),
+    }),
+    annotations: { title: 'WhatsApp rundown', ...READ },
+  }, async args => run(() => waRundown(w, args)));
+
+  server.registerTool('whatsapp_chats', {
+    title: 'List WhatsApp chats',
+    description: 'The user’s WhatsApp chats, most recent first, each with who spoke last, counts in the window, and whether '
+      + 'someone is waiting on the user or the user on them. Filter by words in the name, kind, or waiting (you: waiting on the '
+      + 'user; them: the user is waiting). Paginated: when next_cursor isn’t null, call again with it as cursor.',
+    inputSchema: z.object({
+      query: z.string().max(80).optional().describe('Words that must all be in the chat’s name, any case.'),
+      kind: kind.optional().describe('dm (one-to-one), group, broadcast or channel.'),
+      waiting: z.enum(['you', 'them']).optional(),
+      days: DAYS(7, 60), limit: z.number().int().min(1).max(100).optional().describe('Page size, 1 to 100. Default 25.'),
+      cursor: z.string().max(20).optional(),
+    }),
+    outputSchema: z.object({ chats: z.array(chatView), total: z.number().int(), next_cursor: orNull('Pass as cursor for the next page.'), timezone: z.string() }),
+    annotations: { title: 'List WhatsApp chats', ...READ },
+  }, async args => run(() => waChats(w, args)));
+
+  server.registerTool('whatsapp_chat', {
+    title: 'Get a WhatsApp chat',
+    description: 'One WhatsApp chat, by id (from whatsapp_chats or whatsapp_rundown) or name: its state and its messages, newest '
+      + `first, as metadata: when, from whom, what kind, how long, the signals and any day it points to. ${SIGNAL_NOTE} `
+      + 'Words appear only as short excerpts, and only if the user listed the chat for them.',
+    inputSchema: z.object({
+      chat: z.string().min(1).max(80).describe('The chat’s id (c_…) or its name.'),
+      days: DAYS(7, 60), limit: z.number().int().min(1).max(200).optional().describe('How many messages, 1 to 200. Default 50.'),
+      signals: z.array(signal).max(11).optional().describe('Only messages carrying any of these.'),
+    }),
+    outputSchema: z.object({
+      chat: chatView,
+      messages: z.array(z.object({
+        id: z.string(), chat_id: z.string(), chat: z.string(), at: z.string(), from: z.enum(['them', 'you']), sender: orNull('In a group, who wrote it.'),
+        type: z.string(), chars: z.number().int(), words: z.number().int(), signals: z.array(signal), due: orNull('A day it points to.'), excerpt: orNull('A short excerpt.'),
+      })),
+      timezone: z.string(),
+    }),
+    annotations: { title: 'Get a WhatsApp chat', ...READ },
+  }, async args => run(() => waChat(w, args)));
 
   return server;
 }

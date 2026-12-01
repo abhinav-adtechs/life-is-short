@@ -27,6 +27,11 @@ const CONNECTION_FUNCTIONS = new Set([
   'mcp_ping', 'mcp_redeem', 'mcp_refresh', 'mcp_access', 'mcp_revoke_token', 'mcp_list', 'mcp_put', 'mcp_remove', 'mcp_setting', 'mcp_set_setting',
 ]);
 const CONNECTOR_FUNCTIONS = new Set(['mcp_authorize', 'mcp_connections', 'mcp_disconnect', ...CONNECTION_FUNCTIONS]);
+/**
+ * WhatsApp (migration 0013): the collector's (MCP_SERVER_KEY and the collector's key) and a connection's read-only ones
+ * (MCP_SERVER_KEY and a live access token). Allowed, not required.
+ */
+const WHATSAPP_FUNCTIONS = new Set(['wa_ingest', 'wa_state', 'wa_put', 'mcp_wa_status', 'mcp_wa_chats', 'mcp_wa_messages']);
 
 /** Expected policies per table, by project. The `qual` must mention these to count. */
 function expectedPolicies(which) {
@@ -112,7 +117,7 @@ function checkProject(snap, which, ownerSha, f) {
   for (const p of have) if (!want.some(w => w.table === p.table && w.name === p.name)) f.block(`${P}:policies`, `unexpected policy "${p.name}" on ${p.table}`);
 
   if ((snap.public_grants || []).length) f.block(`${P}:grants`, `signed-out visitors have ${snap.public_grants.length} privilege(s) on public tables`);
-  const extraFns = (snap.public_functions || []).filter(n => !PUBLIC_FUNCTIONS.has(n) && !SHARE_FUNCTIONS.has(n) && !FACE_ID_FUNCTIONS.has(n) && !CONNECTOR_FUNCTIONS.has(n));
+  const extraFns = (snap.public_functions || []).filter(n => !PUBLIC_FUNCTIONS.has(n) && !SHARE_FUNCTIONS.has(n) && !FACE_ID_FUNCTIONS.has(n) && !CONNECTOR_FUNCTIONS.has(n) && !WHATSAPP_FUNCTIONS.has(n));
   if (extraFns.length) f.warn(`${P}:functions`, `${extraFns.length} unexpected function(s) in the public schema`);
   for (const n of PUBLIC_FUNCTIONS) if (!(snap.public_functions || []).includes(n)) f.block(`${P}:functions`, `the ${n} function is missing`);
 
@@ -129,8 +134,8 @@ function checkProject(snap, which, ownerSha, f) {
   const rt = (snap.realtime_tables || []).filter(t => t !== 'public.tasks');
   if (rt.length) f.warn(`${P}:realtime`, `${rt.length} extra table(s) broadcast over realtime`);
 
-  // Signed-out visitors may only call the viewer's sharing functions and a connection's, and those only answer the app's server.
-  const anonFns = (snap.anon_functions || []).filter(n => !VIEWER_FUNCTIONS.has(n) && !CONNECTION_FUNCTIONS.has(n));
+  // Signed-out visitors may only call the viewer's sharing functions, a connection's and WhatsApp's, and those only answer the app's server.
+  const anonFns = (snap.anon_functions || []).filter(n => !VIEWER_FUNCTIONS.has(n) && !CONNECTION_FUNCTIONS.has(n) && !WHATSAPP_FUNCTIONS.has(n));
   if (anonFns.length) f.block(`${P}:functions`, `signed-out visitors can call ${anonFns.length} function(s) they shouldn't`);
 
   const sh = snap.sharing;

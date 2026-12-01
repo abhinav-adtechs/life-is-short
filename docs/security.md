@@ -70,6 +70,10 @@ Settings → Claude connects Claude (or another MCP client) to your tasks throug
 - Connections aren't backed up. After a restore, connect Claude again.
 - **Treat `MCP_SERVER_KEY` like a database password.** On its own it reads nothing, since every task call also needs a live access token, but it would let someone sign connection requests. If it leaks, make a new one and replace both the database hash and the Vercel variable (setup steps 2 to 4). Clients then register and connect again.
 
+## WhatsApp
+
+The WhatsApp collector (`scripts/whatsapp`, [`whatsapp.md`](whatsapp.md)) runs on your own computer and reads your bridge's database read-only. What leaves it is metadata and signals: the words are dropped there, apart from 280-character excerpts from chats you list (the server drops words from any other chat too), and chats, people and messages are HMAC keys under a secret that never leaves it, so no phone number or WhatsApp id is sent. It has its own 256-bit key, kept in a config file only you can read; the database keeps only its sha256 (`private.set_whatsapp_key_hash`), and its functions (`wa_ingest`, `wa_state`, `wa_put`, migration 0013) also want `MCP_SERVER_KEY`, so neither key alone gets anything. With both, it can write chats and messages' metadata and tasks whose id starts with `wa-`, and change only their status once made: it never reads your other tasks, goals or settings. Claude reads it read-only (`mcp_wa_*`, the server key and a live access token). It's kept for `retention_days` (60), in the `private` schema, outside the realtime feed and the backup, and `select private.forget_whatsapp();` deletes it all. The weekly check allows exactly these six signed-out functions, all needing the server key, and still blocks any other.
+
 ## Backup database
 
 A second Supabase project, in another region, holds a copy of your tasks. It has no app: it's only there to restore from. The two never hold each other's credentials, so a compromise of the primary database can't reach the backup.
